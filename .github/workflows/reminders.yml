@@ -1,0 +1,117 @@
+# Daily workout reminders for the Ella vs Art challenge.
+# Runs once a day at 6:00 PM Dallas time and sends a notification (through ntfy)
+# to whoever hasn't logged a workout or a rest day yet.
+name: Daily reminders
+
+on:
+  schedule:
+    - cron: "0 0 * * *"        # 00:00 UTC = 6:00 PM Dallas (Central time)
+  workflow_dispatch:
+    inputs:
+      test:
+        description: "Send a test notification to both phones"
+        type: boolean
+        default: true
+
+jobs:
+  remind:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Send reminders
+        env:
+          TEST: ${{ github.event.inputs.test }}
+        run: |
+          python3 - <<'PY'
+          import json, os, random, urllib.request, datetime
+          from zoneinfo import ZoneInfo
+
+          DB = "https://alg752-de0aa-default-rtdb.firebaseio.com"
+          SPACE = "art-ella-9e9g2puarw"
+          NTFY = "https://ntfy.sh/"
+          TZ = ZoneInfo("America/Chicago")
+          owner, repo = os.environ["GITHUB_REPOSITORY"].split("/")
+          APP = f"https://{owner.lower()}.github.io/{repo}/"
+          NAMES = {"ella": "Ella", "art": "Art"}
+          OBJ = {"ella": "her", "art": "him"}          # how to refer to each person
+          HOL = {"2026-12-25": "Christmas", "2027-01-01": "New Year's Day"}
+          EFF = {1: 1, 2: 2, 3: 3}
+          MILE = {"Run": 1, "Walk": 0.5, "Hike": 0.5, "Bike": 0.25}
+
+          def send(who, title, msg, tags):
+              body = json.dumps({"topic": f"{SPACE}-{who}", "title": title, "message": msg,
+                                 "tags": tags, "click": APP}).encode()
+              req = urllib.request.Request(NTFY, data=body, method="POST")
+              try:
+                  urllib.request.urlopen(req, timeout=20); print("sent to", who, "-", title, msg)
+              except Exception as e:
+                  print("ntfy failed for", who, e)
+
+          if os.environ.get("TEST") == "true":
+              for w in NAMES:
+                  send(w, "🔔 Test from the challenge", "Daily reminders are set up and working!", ["bell"])
+              raise SystemExit
+
+          data = json.load(urllib.request.urlopen(f"{DB}/fit/{SPACE}/data.json", timeout=20)) or {}
+          s = {"start": "2026-12-17", "length": 30, "holidaysExtend": True}
+          s.update(data.get("settings") or {})
+
+          # same challenge window as the app
+          days, d, n = [], datetime.date.fromisoformat(s["start"]), 0
+          while n < int(s["length"]) and len(days) < 120:
+              k = d.isoformat(); days.append(k)
+              if not (k in HOL and s["holidaysExtend"]): n += 1
+              d += datetime.timedelta(days=1)
+          today = datetime.datetime.now(TZ).date().isoformat()
+          if today not in days:
+              print("Not a challenge day:", today); raise SystemExit
+
+          def parts(w):
+              return w.get("parts") or [{"act": w.get("act", ""), "min": w.get("min", 0), "eff": w.get("eff", 1), "mi": w.get("mi", 0)}]
+          def pts(w):
+              t = 0
+              for p in parts(w):
+                  acts = p.get("acts") or str(p.get("act", "")).split(" + ")
+                  rates = [MILE[a] for a in acts if a in MILE]
+                  t += float(p.get("min") or 0) / 10 * EFF.get(int(p.get("eff") or 1), 1) + (min(rates) if rates else 0) * float(p.get("mi") or 0)
+              return round(t, 1)
+
+          workouts = [w for w in (data.get("workouts") or {}).values() if w and w.get("date") == today]
+          rest = data.get("rest") or {}
+          rng = random.Random(today)
+
+          for who in NAMES:
+              other = "art" if who == "ella" else "ella"
+              o, p = NAMES[other], OBJ[other]
+              mine = [w for w in workouts if w.get("who") == who]
+              theirs = [w for w in workouts if w.get("who") == other]
+              if mine or (rest.get(who) or {}).get(today):
+                  continue
+              if today in HOL:
+                  pool = [f"🎄 Enjoy the holiday… unless you want to get ahead of {p} 👀 (+5 bonus)",
+                          f"Free day today. Or sneak in a workout for +5 while {o} eats 🍪",
+                          f"Holiday mode is on. But a workout today is +5 and {o} will never see it coming 😏"]
+                  if today.endswith("01-01"):
+                      pool.append(f"🎆 New year, free day. Or start it by beating {o} (+5) 👀")
+                  send(who, f"{HOL[today]} 🎁", rng.choice(pool), ["christmas_tree"])
+                  continue
+              if theirs:
+                  op = round(sum(pts(w) for w in theirs), 1)
+                  pool = [f"{o} already worked out today. You just gonna let that happen? 😤",
+                          f"{o} got {op} pts today. Your move 👀",
+                          f"{o} punched you today. Time to punch back 👊",
+                          f"{o} is up today. Go take it back 🥊",
+                          f"{o} already got {'her' if other=='ella' else 'his'} workout in. Don't fall behind 😬"]
+              else:
+                  pool = [f"Get up, lazy bum 🛋️ Nothing logged today.",
+                          f"Stop scrolling and go work out 📱➡️🏋️",
+                          f"Nothing better than beating {o}'s ass. Go work out 🥊",
+                          f"{o} hasn't worked out yet either. Perfect chance to pull ahead 👀",
+                          f"Your streak is crying. Go save it 😢🔥",
+                          f"20 minutes. That's all. Go get your points ⏱️",
+                          f"The couch will still be there later. Go 🏃",
+                          f"Even a walk counts. Get moving 🚶",
+                          f"Remember the −5 for a missed day? Yeah. Go 😬",
+                          f"Your fighter is getting soft. Go train 🥊",
+                          f"Don't make me tell {o} you skipped today 👀"]
+              send(who, "⏰ No workout yet today", rng.choice(pool), ["alarm_clock"])
+          PY
