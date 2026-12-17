@@ -1,0 +1,28 @@
+name: Send alert
+on:
+  workflow_dispatch:
+    inputs:
+      to:      { description: "art or ella", required: true }
+      title:   { description: "Title", required: true }
+      message: { description: "Message", required: true }
+      click:   { description: "Link", required: false, default: "" }
+jobs:
+  send:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Send to ntfy
+        env:
+          TO: ${{ inputs.to }}
+          TITLE: ${{ inputs.title }}
+          MESSAGE: ${{ inputs.message }}
+          CLICK: ${{ inputs.click }}
+        run: |
+          python3 - <<'PY'
+          import json, os, urllib.request
+          to = os.environ["TO"]
+          if to not in ("art", "ella"): raise SystemExit("bad recipient")
+          body = json.dumps({"topic": "art-ella-9e9g2puarw-" + to, "title": os.environ["TITLE"][:120],
+                             "message": os.environ["MESSAGE"][:300], "click": os.environ.get("CLICK", "")}).encode()
+          r = urllib.request.urlopen(urllib.request.Request("https://ntfy.sh/", data=body, method="POST"), timeout=20)
+          print("ntfy", r.status)
+          PY
